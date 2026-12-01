@@ -1,12 +1,12 @@
 # 📱 Android Sidebar
 
-You know when you're trying to debloat your phone one day, and you accidentally delete the sidebar and screenshot features on your phone?
+You know when you're trying to debloat your phone one day and you accidentally delete the sidebar and screenshot features on your phone?
 
 No?
 
-So it was just me. Anyway.
+So it was just me... Anyway.
 
-I wanted a sidebar that could bring those essentials back without needing root access, so I built one, a tiny floating companion for screenshots, screen recordings, and app shortcuts, because digging through your phone to find things gets old.
+I wanted a sidebar that could bring those essentials back without needing root access, so I built one. A tiny floating companion for screenshots, screen recordings and app shortcuts, because digging through your phone to find things gets old.
 
 ## 🎬 Demo
 
@@ -24,7 +24,7 @@ See Sidebar in action!
 
 | Screenshot Delay | Recording Audio |
 |:---:|:---:|
-| <img src="screenshots/5.jpeg" width="280" alt="Screenshot delay settings"> | <img src="screenshots/5.jpeg" width="280" alt="Recording audio settings"> |
+| <img src="screenshots/4.jpeg" width="280" alt="Screenshot delay settings"> | <img src="screenshots/5.jpeg" width="280" alt="Recording audio settings"> |
 ## ✨ Features
 
 - **Floating sidebar:** Your controls, always a tap away.
@@ -32,8 +32,8 @@ See Sidebar in action!
 - **Screen recording:** Record your screen when you need to show something.
 - **Audio options:** Choose from supported device audio and microphone recording options.
 - **App shortcuts:** Keep your frequently used apps within reach.
-- **Custom storage locations:** Decide where your screenshots and recordings go. Your files, your rules.
-- **Persistent sidebar service:** Keeps the sidebar alive even after you close the app, and does its best to stay running when Android tries to kill background processes.
+- **Custom storage locations:** Decide where your screenshots and recordings go. Your files, Your rules.
+- **Persistent sidebar service:** Keeps the sidebar alive even after you close the app, it does its best to stay running when Android tries to kill background processes.
 
 ## 🛠️ Tech Stack
 
@@ -124,11 +124,11 @@ Screen recording uses Android's MediaProjection framework. Android requires user
 
 ### App shortcuts
 
-The sidebar can display selected installed applications for quick launching. Launching applications in floating windows depends on device and Android support; ordinary app launching is not equivalent to unrestricted floating-window support.
+The sidebar can display selected installed applications for quick launching. Launching applications in floating windows depends on device and Android support, ordinary app launching is not equivalent to unrestricted floating window support.
 
 ## 🛑 Important Limitations
 
-- **Background execution:** Battery optimization and vendor-specific restrictions may stop the sidebar service.
+- **Background execution:** Battery optimization and vendor specific restrictions may stop the sidebar service.
 - **Force stop:** Android generally prevents a force stopped app from restarting services until the user launches it again.
-- **Audio capture:** Internal audio availability depends on Android version, device support, and the target application's audio capture policy.
-- **Screenshot access:** Screenshot capture may be restricted by secure windows, protected content, or system level limitations.
+- **Audio capture:** Internal audio availability depends on Android version, device support and the target application's audio capture policy.
+- **Screenshot access:** Screenshot capture may be restricted by secure windows, protected content or system level limitations.
