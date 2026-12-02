@@ -107,8 +107,8 @@ class ScreenRecordingService : Service() {
             ACTION_BEGIN_RECORDING -> beginRecording()
             ACTION_PAUSE -> pauseRecording()
             ACTION_RESUME -> resumeRecording()
-            ACTION_STOP -> finishRecording()
-            ACTION_CANCEL -> finishRecording()
+            ACTION_STOP -> stopCurrentClip()
+            ACTION_CANCEL -> closeSession()
         }
 
         return START_NOT_STICKY
@@ -163,7 +163,7 @@ class ScreenRecordingService : Service() {
             projection?.registerCallback(
                 object : MediaProjection.Callback() {
                     override fun onStop() {
-                        finishRecording()
+                        closeSession()
                     }
                 },
                 mainHandler
@@ -173,7 +173,7 @@ class ScreenRecordingService : Service() {
         } catch (exception: Exception) {
             Log.e(TAG, "Failed to prepare recording session", exception)
             broadcastRecordingState(ACTION_RECORDING_FAILED)
-            finishRecording()
+            closeSession()
         }
     }
 
@@ -219,13 +219,13 @@ class ScreenRecordingService : Service() {
 
                         broadcastRecordingState(ACTION_RECORDING_FAILED)
                         isFinishing = true
-                        completeFinishRecording()
+                        completeCloseSession()
                         return@post
                     }
 
                     if (isFinishing || projection == null) {
                         discardPreparedRecording(prepared)
-                        completeFinishRecording()
+                        completeCloseSession()
                         return@post
                     }
 
@@ -266,7 +266,7 @@ class ScreenRecordingService : Service() {
                         outputIsMediaStore = false
 
                         broadcastRecordingState(ACTION_RECORDING_FAILED)
-                        finishRecording()
+                        closeSession()
                     } finally {
                         runCatching {
                             prepared.descriptor.close()
@@ -277,7 +277,7 @@ class ScreenRecordingService : Service() {
         } catch (exception: Exception) {
             Log.e(TAG, "Failed to begin recording", exception)
             broadcastRecordingState(ACTION_RECORDING_FAILED)
-            finishRecording()
+            closeSession()
         }
     }
 
@@ -476,7 +476,77 @@ class ScreenRecordingService : Service() {
         }
     }
 
-    private fun finishRecording() {
+    private fun stopCurrentClip() {
+        if (!isRecording || isFinishing || cleanupComplete) return
+
+        try {
+            recorder?.stop()
+        } catch (exception: Exception) {
+            Log.e(TAG, "Could not finalize recording", exception)
+
+            outputUri?.let {
+                runCatching {
+                    contentResolver.delete(it, null, null)
+                }
+            }
+
+            outputUri = null
+        } finally {
+            isRecording = false
+            isPaused = false
+
+            runCatching {
+                virtualDisplay?.release()
+            }
+            virtualDisplay = null
+
+            runCatching {
+                recorder?.release()
+            }
+            recorder = null
+
+            finalizeSavedOutput()
+
+            if (projection != null && !isFinishing && !cleanupComplete) {
+                broadcastRecordingState(ACTION_RECORDING_STANDBY)
+            } else {
+                closeSession()
+            }
+        }
+    }
+
+    private fun finalizeSavedOutput() {
+        outputUri?.let { uri ->
+            if (outputIsMediaStore) {
+                val values = ContentValues().apply {
+                    put(
+                        MediaStore.Video.Media.IS_PENDING,
+                        0
+                    )
+                }
+
+                runCatching {
+                    contentResolver.update(
+                        uri,
+                        values,
+                        null,
+                        null
+                    )
+                }.onFailure {
+                    Log.e(
+                        TAG,
+                        "Could not finalize saved video",
+                        it
+                    )
+                }
+            }
+        }
+
+        outputUri = null
+        outputIsMediaStore = false
+    }
+
+    private fun closeSession() {
         if (isFinishing || cleanupComplete) return
 
         isFinishing = true
@@ -490,10 +560,10 @@ class ScreenRecordingService : Service() {
             return
         }
 
-        completeFinishRecording()
+        completeCloseSession()
     }
 
-    private fun completeFinishRecording() {
+    private fun completeCloseSession() {
         if (cleanupComplete) return
         cleanupComplete = true
 
@@ -532,34 +602,7 @@ class ScreenRecordingService : Service() {
                 activeProjection?.stop()
             }
 
-            outputUri?.let { uri ->
-                if (outputIsMediaStore) {
-                    val values = ContentValues().apply {
-                        put(
-                            MediaStore.Video.Media.IS_PENDING,
-                            0
-                        )
-                    }
-
-                    runCatching {
-                        contentResolver.update(
-                            uri,
-                            values,
-                            null,
-                            null
-                        )
-                    }.onFailure {
-                        Log.e(
-                            TAG,
-                            "Could not finalize saved video",
-                            it
-                        )
-                    }
-                }
-            }
-
-            outputUri = null
-            outputIsMediaStore = false
+            finalizeSavedOutput()
 
             stopForeground(STOP_FOREGROUND_REMOVE)
 
@@ -609,7 +652,7 @@ class ScreenRecordingService : Service() {
     }
 
     override fun onDestroy() {
-        finishRecording()
+        closeSession()
         recordingExecutor.shutdown()
         super.onDestroy()
     }

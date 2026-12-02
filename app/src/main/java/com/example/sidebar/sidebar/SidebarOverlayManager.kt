@@ -50,13 +50,22 @@ class SidebarOverlayManager(
 
     private val recordingController = RecordingController(appContext)
 
+    // Shared sketch overlay state
+    private var annotationView: AnnotationOverlayView? = null
+    private var annotationParams: WindowManager.LayoutParams? = null
+    private var penModeActive = false
+
     private var screenshotPill: View? = null
+    private var screenshotPenButton: ImageView? = null
+    private var screenshotPenDrawer: View? = null
     private var screenshotReceiverRegistered = false
 
     private var recordingPill: View? = null
     private var recordingTimer: TextView? = null
     private var recordingPrimaryButton: TextView? = null
     private var recordingSecondaryButton: TextView? = null
+    private var recordingPenButton: ImageView? = null
+    private var recordingPenDrawer: View? = null
     private var recordingReceiverRegistered = false
     private var recordingActive = false
     private var recordingPaused = false
@@ -450,6 +459,14 @@ class SidebarOverlayManager(
             windowManager.updateViewLayout(outsideView, outsideParams)
         }
 
+        annotationView?.let { canvasView ->
+            annotationParams?.let { canvasParams ->
+                if (canvasView.isAttachedToWindow) {
+                    windowManager.updateViewLayout(canvasView, canvasParams)
+                }
+            }
+        }
+
         params.width = dp(if (sidebarView.isExpanded) 220 else 12)
         params.height = dp(if (sidebarView.isExpanded) 360 else 100)
 
@@ -471,13 +488,16 @@ class SidebarOverlayManager(
         if (!view.isAttachedToWindow) return
 
         val pillParams = view.layoutParams as? WindowManager.LayoutParams ?: return
+        val pillWidth = view.width.takeIf { it > 0 } ?: pillParams.width.coerceAtLeast(0)
+        val pillHeight = view.height.takeIf { it > 0 } ?: pillParams.height.coerceAtLeast(0)
+
         pillParams.x = pillParams.x.coerceIn(
             0,
-            (screenWidth() - pillParams.width).coerceAtLeast(0)
+            (screenWidth() - pillWidth).coerceAtLeast(0)
         )
         pillParams.y = pillParams.y.coerceIn(
             0,
-            (screenHeight() - pillParams.height).coerceAtLeast(0)
+            (screenHeight() - pillHeight).coerceAtLeast(0)
         )
 
         runCatching {
@@ -508,6 +528,168 @@ class SidebarOverlayManager(
 
         if (sidebarView.isAttachedToWindow) {
             windowManager.updateViewLayout(sidebarView, params)
+        }
+    }
+
+    // --- Shared Sketch / Annotation Overlay Helpers ---
+
+    private fun ensureAnnotationOverlayAttached() {
+        if (annotationView != null) return
+        if (!Settings.canDrawOverlays(appContext)) return
+
+        val view = AnnotationOverlayView(appContext).apply {
+            drawingEnabled = false
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+
+        try {
+            windowManager.addView(view, params)
+            annotationView = view
+            annotationParams = params
+            penModeActive = false
+        } catch (exception: Exception) {
+            Log.e(TAG, "Unable to attach annotation overlay", exception)
+        }
+    }
+
+    private fun setPenModeEnabled(enabled: Boolean) {
+        if (enabled) {
+            ensureAnnotationOverlayAttached()
+        }
+
+        penModeActive = enabled
+        annotationView?.drawingEnabled = enabled
+
+        val view = annotationView
+        val params = annotationParams
+        if (view != null && params != null && view.isAttachedToWindow) {
+            params.flags = if (enabled) {
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            } else {
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            }
+
+            runCatching {
+                windowManager.updateViewLayout(view, params)
+            }
+        }
+
+        updatePenUiState()
+    }
+
+    private fun updatePenUiState() {
+        val activeBg = GradientDrawable().apply {
+            setColor(Color.rgb(59, 130, 246))
+            cornerRadius = dp(20).toFloat()
+        }
+
+        screenshotPenButton?.background = if (penModeActive) activeBg else null
+        screenshotPenDrawer?.visibility = if (penModeActive) View.VISIBLE else View.GONE
+
+        recordingPenButton?.background = if (penModeActive) activeBg else null
+        recordingPenDrawer?.visibility = if (penModeActive) View.VISIBLE else View.GONE
+
+        screenshotPill?.post { clampPillPosition(screenshotPill) }
+        recordingPill?.post { clampPillPosition(recordingPill) }
+    }
+
+    private fun removeAnnotationOverlayIfUnused() {
+        if (screenshotPill != null || recordingPill != null) return
+
+        penModeActive = false
+        annotationView?.let { view ->
+            view.clear()
+            try {
+                if (view.isAttachedToWindow) {
+                    windowManager.removeView(view)
+                }
+            } catch (exception: Exception) {
+                Log.e(TAG, "Unable to remove annotation overlay", exception)
+            }
+        }
+        annotationView = null
+        annotationParams = null
+    }
+
+    private fun createPenButton(onToggle: () -> Unit): ImageView {
+        return ImageView(appContext).apply {
+            setImageResource(android.R.drawable.ic_menu_edit)
+            setColorFilter(Color.WHITE)
+            contentDescription = "Toggle sketch pen"
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setOnClickListener { onToggle() }
+        }
+    }
+
+    private fun createPenDrawer(leftMarginPx: Int): LinearLayout {
+        return LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(30, 30, 30))
+                cornerRadii = floatArrayOf(
+                    0f, 0f,
+                    0f, 0f,
+                    dp(22).toFloat(), dp(22).toFloat(),
+                    dp(22).toFloat(), dp(22).toFloat()
+                )
+            }
+
+            val undoButton = TextView(appContext).apply {
+                text = "↶"
+                textSize = 20f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                contentDescription = "Undo stroke"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    annotationView?.undo()
+                }
+            }
+
+            val clearButton = TextView(appContext).apply {
+                text = "✕"
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setTextColor(Color.rgb(255, 110, 110))
+                contentDescription = "Clear all strokes"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    annotationView?.clear()
+                }
+            }
+
+            addView(undoButton, LinearLayout.LayoutParams(dp(40), dp(42)))
+            addView(clearButton, LinearLayout.LayoutParams(dp(40), dp(42)))
+        }.also { drawer ->
+            drawer.layoutParams = LinearLayout.LayoutParams(
+                dp(48),
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = leftMarginPx
+            }
         }
     }
 
@@ -585,18 +767,21 @@ class SidebarOverlayManager(
                         moved = true
                     }
 
+                    val pillWidth = pill.width.takeIf { it > 0 } ?: params.width.coerceAtLeast(0)
+                    val pillHeight = pill.height.takeIf { it > 0 } ?: params.height.coerceAtLeast(0)
+
                     params.x = (
                             startX + (event.rawX - downX).roundToInt()
                             ).coerceIn(
                             0,
-                            (screenWidth() - params.width).coerceAtLeast(0)
+                            (screenWidth() - pillWidth).coerceAtLeast(0)
                         )
 
                     params.y = (
                             startY + (event.rawY - downY).roundToInt()
                             ).coerceIn(
                             0,
-                            (screenHeight() - params.height).coerceAtLeast(0)
+                            (screenHeight() - pillHeight).coerceAtLeast(0)
                         )
 
                     try {
@@ -626,11 +811,20 @@ class SidebarOverlayManager(
         return handle
     }
 
+    // --- Screenshot T-Shaped Pill ---
+
     private fun showScreenshotPill() {
         if (screenshotPill != null) return
         if (!Settings.canDrawOverlays(appContext)) return
 
-        val pill = LinearLayout(appContext).apply {
+        ensureAnnotationOverlayAttached()
+
+        val root = LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
+        }
+
+        val topBar = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(6), dp(10), dp(6))
@@ -674,9 +868,19 @@ class SidebarOverlayManager(
             }
         }
 
-        pill.addView(
+        topBar.addView(
             cameraButton,
             LinearLayout.LayoutParams(dp(48), dp(48))
+        )
+
+        val penButton = createPenButton {
+            setPenModeEnabled(!penModeActive)
+        }
+        screenshotPenButton = penButton
+
+        topBar.addView(
+            penButton,
+            LinearLayout.LayoutParams(dp(44), dp(48))
         )
 
         val closeButton = TextView(appContext).apply {
@@ -693,33 +897,48 @@ class SidebarOverlayManager(
             }
         }
 
-        pill.addView(
+        topBar.addView(
             closeButton,
             LinearLayout.LayoutParams(dp(40), dp(48))
         )
 
         val params = WindowManager.LayoutParams(
-            dp(148),
-            dp(60),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = ((screenWidth() - width) / 2).coerceAtLeast(0)
+            x = ((screenWidth() - dp(192)) / 2).coerceAtLeast(0)
             y = dp(100)
         }
 
-        pill.addView(
-            createDragHandle(pill, params),
+        topBar.addView(
+            createDragHandle(root, params),
             LinearLayout.LayoutParams(dp(32), dp(48))
         )
 
+        root.addView(
+            topBar,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(60)
+            )
+        )
+
+        val drawer = createPenDrawer(leftMarginPx = dp(56))
+        screenshotPenDrawer = drawer
+        root.addView(drawer)
+
         try {
-            windowManager.addView(pill, params)
-            screenshotPill = pill
+            windowManager.addView(root, params)
+            screenshotPill = root
+            updatePenUiState()
         } catch (exception: Exception) {
+            screenshotPenButton = null
+            screenshotPenDrawer = null
             Log.e(TAG, "Unable to show screenshot pill", exception)
         }
     }
@@ -736,6 +955,9 @@ class SidebarOverlayManager(
         }
 
         screenshotPill = null
+        screenshotPenButton = null
+        screenshotPenDrawer = null
+        removeAnnotationOverlayIfUnused()
     }
 
     private fun closeScreenshotPill() {
@@ -755,16 +977,43 @@ class SidebarOverlayManager(
         }
     }
 
+    // --- Recording T-Shaped Pill ---
+
     private fun showRecordingStandbyPill() {
-        if (recordingPill != null) return
         if (!Settings.canDrawOverlays(appContext)) return
 
+        recordingHandler.removeCallbacks(recordingTimerRunnable)
         recordingActive = false
         recordingPaused = false
         pausedDuration = 0L
         recordingStartedAt = 0L
 
-        val pill = LinearLayout(appContext).apply {
+        if (recordingPill != null) {
+            recordingTimer?.text = appContext.getString(R.string.recording_timer_initial)
+
+            recordingPrimaryButton?.apply {
+                text = "●"
+                textSize = 20f
+                setTextColor(Color.rgb(255, 82, 82))
+                contentDescription = "Start recording"
+            }
+
+            recordingSecondaryButton?.apply {
+                text = "×"
+                textSize = 24f
+                contentDescription = "Close screen recorder"
+            }
+            return
+        }
+
+        ensureAnnotationOverlayAttached()
+
+        val root = LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
+        }
+
+        val topBar = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(6), dp(8), dp(6))
@@ -784,7 +1033,7 @@ class SidebarOverlayManager(
 
         recordingTimer = timer
 
-        pill.addView(
+        topBar.addView(
             timer,
             LinearLayout.LayoutParams(dp(64), dp(48))
         )
@@ -811,8 +1060,18 @@ class SidebarOverlayManager(
 
         recordingPrimaryButton = primaryButton
 
-        pill.addView(
+        topBar.addView(
             primaryButton,
+            LinearLayout.LayoutParams(dp(44), dp(48))
+        )
+
+        val penButton = createPenButton {
+            setPenModeEnabled(!penModeActive)
+        }
+        recordingPenButton = penButton
+
+        topBar.addView(
+            penButton,
             LinearLayout.LayoutParams(dp(44), dp(48))
         )
 
@@ -836,37 +1095,52 @@ class SidebarOverlayManager(
 
         recordingSecondaryButton = secondaryButton
 
-        pill.addView(
+        topBar.addView(
             secondaryButton,
             LinearLayout.LayoutParams(dp(44), dp(48))
         )
 
         val params = WindowManager.LayoutParams(
-            dp(208),
-            dp(60),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = ((screenWidth() - width) / 2).coerceAtLeast(0)
+            x = ((screenWidth() - dp(252)) / 2).coerceAtLeast(0)
             y = dp(100)
         }
 
-        pill.addView(
-            createDragHandle(pill, params),
+        topBar.addView(
+            createDragHandle(root, params),
             LinearLayout.LayoutParams(dp(32), dp(48))
         )
 
+        root.addView(
+            topBar,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(60)
+            )
+        )
+
+        val drawer = createPenDrawer(leftMarginPx = dp(114))
+        recordingPenDrawer = drawer
+        root.addView(drawer)
+
         try {
-            windowManager.addView(pill, params)
-            recordingPill = pill
+            windowManager.addView(root, params)
+            recordingPill = root
+            updatePenUiState()
         } catch (exception: Exception) {
             recordingPill = null
             recordingTimer = null
             recordingPrimaryButton = null
             recordingSecondaryButton = null
+            recordingPenButton = null
+            recordingPenDrawer = null
             Log.e(TAG, "Unable to show recording standby pill", exception)
         }
     }
@@ -928,14 +1202,18 @@ class SidebarOverlayManager(
         recordingTimer = null
         recordingPrimaryButton = null
         recordingSecondaryButton = null
+        recordingPenButton = null
+        recordingPenDrawer = null
         recordingActive = false
         recordingPaused = false
         recordingStartedAt = 0L
         pausedDuration = 0L
+        removeAnnotationOverlayIfUnused()
     }
 
     fun hide() {
         closeScreenshotPill()
+        removeRecordingPill()
         unregisterScreenshotReceiver()
 
         try {
