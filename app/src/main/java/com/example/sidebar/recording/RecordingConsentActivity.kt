@@ -1,4 +1,3 @@
-
 package com.example.sidebar.recording
 
 import android.Manifest
@@ -64,7 +63,7 @@ class RecordingConsentActivity : ComponentActivity() {
                 }
 
                 try {
-                    startService(serviceIntent)
+                    startForegroundService(serviceIntent)
                 } finally {
                     finish()
                 }

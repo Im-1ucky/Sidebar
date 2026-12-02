@@ -37,6 +37,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import androidx.core.graphics.createBitmap
+import androidx.core.content.edit
 
 class ScreenshotCaptureService : Service() {
 
@@ -398,24 +399,34 @@ class ScreenshotCaptureService : Service() {
             Log.i(TAG, "Creating JPEG: $filename")
 
             val output = folderUri?.let { treeUri ->
-                val documentId =
-                    DocumentsContract.getTreeDocumentId(treeUri)
-
-                val treeDocumentUri =
-                    DocumentsContract.buildDocumentUriUsingTree(
+                var createdDocUri: Uri? = null
+                runCatching {
+                    val documentId = DocumentsContract.getTreeDocumentId(treeUri)
+                    val treeDocumentUri = DocumentsContract.buildDocumentUriUsingTree(
                         treeUri,
                         documentId
                     )
-
-                val newFile = DocumentsContract.createDocument(
-                    contentResolver,
-                    treeDocumentUri,
-                    "image/jpeg",
-                    filename
-                )
-
-                newFile?.let {
-                    contentResolver.openOutputStream(it, "w")
+                    createdDocUri = DocumentsContract.createDocument(
+                        contentResolver,
+                        treeDocumentUri,
+                        "image/jpeg",
+                        filename
+                    )
+                    val docUri = createdDocUri ?: error("createDocument returned null")
+                    contentResolver.openOutputStream(docUri, "w")
+                        ?: error("openOutputStream returned null")
+                }.onFailure {
+                    createdDocUri?.let { docUri ->
+                        runCatching { DocumentsContract.deleteDocument(contentResolver, docUri) }
+                    }
+                }.getOrNull() ?: run {
+                    Log.w(TAG, "Custom folder unavailable; falling back to default folder")
+                    folderUri = null
+                    getSharedPreferences("sidebar_preferences", MODE_PRIVATE)
+                        .edit {
+                            remove("screenshot_folder_uri")
+                        }
+                    null
                 }
             } ?: openMediaStoreOutput(filename)
 

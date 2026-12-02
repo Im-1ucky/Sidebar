@@ -1,4 +1,3 @@
-
 package com.example.sidebar.sidebar
 
 import android.content.BroadcastReceiver
@@ -151,7 +150,9 @@ class SidebarOverlayManager(
     private val configurationCallbacks = object : ComponentCallbacks {
         override fun onConfigurationChanged(newConfig: Configuration) {
             overlay?.refreshTheme()
-            repositionForCurrentScreen()
+            overlay?.post {
+                repositionForCurrentScreen()
+            }
         }
 
         @Deprecated("Deprecated in the implemented interface")
@@ -502,6 +503,28 @@ class SidebarOverlayManager(
 
         clampPosition(params, sidebarView.isExpanded)
         updateOverlayLayout()
+
+        clampPillPosition(screenshotPill)
+        clampPillPosition(recordingPill)
+    }
+
+    private fun clampPillPosition(pill: View?) {
+        val view = pill ?: return
+        if (!view.isAttachedToWindow) return
+
+        val pillParams = view.layoutParams as? WindowManager.LayoutParams ?: return
+        pillParams.x = pillParams.x.coerceIn(
+            0,
+            (screenWidth() - pillParams.width).coerceAtLeast(0)
+        )
+        pillParams.y = pillParams.y.coerceIn(
+            0,
+            (screenHeight() - pillParams.height).coerceAtLeast(0)
+        )
+
+        runCatching {
+            windowManager.updateViewLayout(view, pillParams)
+        }
     }
 
     private fun clampPosition(

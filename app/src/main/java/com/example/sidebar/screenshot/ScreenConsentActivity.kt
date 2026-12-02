@@ -1,4 +1,3 @@
-
 package com.example.sidebar.screenshot
 
 import android.content.Intent

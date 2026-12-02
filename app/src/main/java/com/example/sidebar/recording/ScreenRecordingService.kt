@@ -17,18 +17,19 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
 import android.view.WindowManager
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import android.os.Looper
 
 class ScreenRecordingService : Service() {
 
@@ -257,13 +258,6 @@ class ScreenRecordingService : Service() {
         }
     }
 
-    /**
-     * File-provider/MediaStore operations and MediaRecorder.prepare()
-     * run on the background executor.
-     *
-     * VirtualDisplay creation and recorder.start() are performed
-     * on the main thread after preparation completes.
-     */
     private fun prepareRecorder(
         width: Int,
         height: Int,
@@ -287,48 +281,44 @@ class ScreenRecordingService : Service() {
         var createdRecorder: MediaRecorder? = null
 
         try {
-            if (customFolderUri != null) {
-                val treeUri = customFolderUri.toUri()
+            var usedCustomFolder = false
 
-                val parentDocumentUri =
-                    DocumentsContract.buildDocumentUriUsingTree(
+            if (customFolderUri != null) {
+                runCatching {
+                    val treeUri = customFolderUri.toUri()
+                    val parentDocumentUri = DocumentsContract.buildDocumentUriUsingTree(
                         treeUri,
                         DocumentsContract.getTreeDocumentId(treeUri)
                     )
-
-                createdUri = DocumentsContract.createDocument(
-                    contentResolver,
-                    parentDocumentUri,
-                    "video/mp4",
-                    fileName
-                ) ?: error(
-                    "Could not create video in the selected folder"
-                )
-
-                descriptor = contentResolver.openFileDescriptor(
-                    createdUri,
-                    "w"
-                ) ?: error(
-                    "Could not open the video in the selected folder"
-                )
-            } else {
-                val values = ContentValues().apply {
-                    put(
-                        MediaStore.Video.Media.DISPLAY_NAME,
+                    createdUri = DocumentsContract.createDocument(
+                        contentResolver,
+                        parentDocumentUri,
+                        "video/mp4",
                         fileName
-                    )
-                    put(
-                        MediaStore.Video.Media.MIME_TYPE,
-                        "video/mp4"
-                    )
-                    put(
-                        MediaStore.Video.Media.RELATIVE_PATH,
-                        "Pictures/Sidebar"
-                    )
-                    put(
-                        MediaStore.Video.Media.IS_PENDING,
-                        1
-                    )
+                    ) ?: error("Could not create video in selected folder")
+
+                    descriptor = contentResolver.openFileDescriptor(createdUri!!, "w")
+                        ?: error("Could not open video in selected folder")
+
+                    usedCustomFolder = true
+                }.onFailure {
+                    Log.w(TAG, "Custom recording folder unavailable; falling back to default", it)
+                    createdUri?.let { uri -> runCatching { contentResolver.delete(uri, null, null) } }
+                    createdUri = null
+                    descriptor = null
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                        .edit {
+                            remove(KEY_RECORDING_FOLDER_URI)
+                        }
+                }
+            }
+
+            if (!usedCustomFolder) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "Pictures/Sidebar")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
                 }
 
                 createdUri = contentResolver.insert(
@@ -338,13 +328,12 @@ class ScreenRecordingService : Service() {
 
                 isMediaStore = true
 
-                descriptor = contentResolver.openFileDescriptor(
-                    createdUri,
-                    "w"
-                ) ?: error("Could not open output video")
+                descriptor = contentResolver.openFileDescriptor(createdUri, "w")
+                    ?: error("Could not open output video")
             }
 
-            val outputDescriptor = descriptor
+            val outputDescriptor = descriptor!!
+            val finalOutputUri = createdUri!!
 
             val configuredRecorder =
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -392,8 +381,6 @@ class ScreenRecordingService : Service() {
             }
 
             configuredRecorder.prepare()
-
-            val finalOutputUri = createdUri
 
             return PreparedRecording(
                 recorder = configuredRecorder,

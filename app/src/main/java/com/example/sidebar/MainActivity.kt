@@ -1,11 +1,9 @@
-
 package com.example.sidebar
 
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -21,17 +19,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.sidebar.recording.RecordingAudioMode
-import com.example.sidebar.screenshot.ScreenshotCaptureService
 import com.example.sidebar.sidebar.SidebarService
 import com.example.sidebar.ui.dashboard.DashboardScreen
 import com.example.sidebar.ui.dashboard.DashboardViewModel
 import com.example.sidebar.ui.dashboard.ServiceOperation
 import com.example.sidebar.ui.theme.SidebarTheme
-import androidx.core.content.ContextCompat
-import androidx.core.content.edit
-import androidx.core.net.toUri
 
 class MainActivity : ComponentActivity() {
 
@@ -74,46 +71,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-    private val captureConsentLauncher =
-        registerForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            val resultData = result.data
-
-            if (result.resultCode == RESULT_OK && resultData != null) {
-                val serviceIntent =
-                    Intent(this, ScreenshotCaptureService::class.java).apply {
-                        putExtra(
-                            ScreenshotCaptureService.EXTRA_RESULT_CODE,
-                            result.resultCode
-                        )
-                        putExtra(
-                            ScreenshotCaptureService.EXTRA_RESULT_DATA,
-                            resultData
-                        )
-                        putExtra(
-                            ScreenshotCaptureService.EXTRA_FOLDER_URI,
-                            screenshotFolderUri
-                        )
-                        putExtra(
-                            ScreenshotCaptureService.EXTRA_DELAY_SECONDS,
-                            captureDelaySeconds
-                        )
-                    }
-
-                try {
-                    startForegroundService(serviceIntent)
-
-                    moveTaskToBack(true)
-                } catch (exception: Exception) {
-                    Log.e(TAG, "Unable to start screenshot service", exception)
-                }
-            } else {
-                Log.i(TAG, "Screen capture consent declined")
-                moveTaskToBack(true)
-            }
-        }
-
     private val screenshotFolderPickerLauncher =
         registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
@@ -148,10 +105,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-    /**
-     * Recognizes the app's default Pictures/Sidebar directory when selected
-     * through Android's standard external-storage document provider.
-     */
     private fun isDefaultFolder(uri: Uri): Boolean {
         if (uri.authority != EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY) {
             return false
@@ -167,9 +120,6 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    /**
-     * Displays the saved folder path and whether it is the default or custom.
-     */
     private fun getFolderLabel(savedUri: String?): String {
         if (savedUri == null) {
             return "$DEFAULT_FOLDER_PATH (default)"
@@ -191,10 +141,6 @@ class MainActivity : ComponentActivity() {
         return "$folderPath (custom)"
     }
 
-    /**
-     * Saves a folder selection, unless it is the default folder.
-     * Selecting the default folder removes the custom URI preference.
-     */
     private fun persistFolderSelection(
         uri: Uri,
         flags: Int,
@@ -293,9 +239,6 @@ class MainActivity : ComponentActivity() {
         }.getOrDefault(RecordingAudioMode.MICROPHONE)
     }
 
-    /**
-     * Refreshes persistent permission indicators.
-     */
     private fun refreshPermissionStates() {
         overlayPermissionGranted = Settings.canDrawOverlays(this)
 
@@ -335,7 +278,6 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-
     private val serviceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -359,7 +301,6 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-
 
                 SidebarService.ACTION_STOPPED -> {
                     Log.i(TAG, "Stop acknowledged")
@@ -395,7 +336,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -502,15 +442,13 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-
-        if (intent?.action == ACTION_REQUEST_SCREENSHOT) {
-            requestScreenshot()
-        }
     }
 
     override fun onResume() {
         super.onResume()
 
+        screenshotFolderUri = preferences.getString(KEY_FOLDER_URI, null)
+        recordingFolderUri = preferences.getString(KEY_RECORDING_FOLDER_URI, null)
         recordingAudioMode = loadRecordingAudioMode()
         refreshPermissionStates()
         if (::dashboardViewModel.isInitialized) {
@@ -519,24 +457,6 @@ class MainActivity : ComponentActivity() {
                 visible = SidebarService.isOverlayVisible(this)
             )
         }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-
-        if (intent.action == ACTION_REQUEST_SCREENSHOT) {
-            requestScreenshot()
-        }
-    }
-
-    private fun requestScreenshot() {
-        val manager = getSystemService(MEDIA_PROJECTION_SERVICE)
-                as MediaProjectionManager
-
-        captureConsentLauncher.launch(
-            manager.createScreenCaptureIntent()
-        )
     }
 
     private fun startSidebarWithPermission() {
@@ -584,9 +504,6 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        const val ACTION_REQUEST_SCREENSHOT =
-            "com.example.sidebar.REQUEST_SCREENSHOT"
-
         private const val TAG = "MainActivity"
         private const val PREFS_NAME = "sidebar_preferences"
 

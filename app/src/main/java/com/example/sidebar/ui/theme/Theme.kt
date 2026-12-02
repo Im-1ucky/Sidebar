@@ -1,4 +1,3 @@
-
 package com.example.sidebar.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme

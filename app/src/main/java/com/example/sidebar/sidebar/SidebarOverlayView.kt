@@ -1,4 +1,3 @@
-
 package com.example.sidebar.sidebar
 
 import android.annotation.SuppressLint
@@ -1019,8 +1018,8 @@ class SidebarOverlayView(
         (value * resources.displayMetrics.density).roundToInt()
 
     fun cleanup() {
-        appLoadGeneration++
         handler.removeCallbacksAndMessages(null)
-        appLoader.shutdown()
+        appLoader.shutdownNow()
+        launchableAppsCache = null
     }
 }
