@@ -34,11 +34,14 @@ import java.util.concurrent.Executors
 class ScreenRecordingService : Service() {
 
     companion object {
-        const val ACTION_START = "com.example.sidebar.RECORD_START"
+        const val ACTION_PREPARE = "com.example.sidebar.RECORD_PREPARE"
+        const val ACTION_BEGIN_RECORDING = "com.example.sidebar.RECORD_BEGIN"
         const val ACTION_PAUSE = "com.example.sidebar.RECORD_PAUSE"
         const val ACTION_RESUME = "com.example.sidebar.RECORD_RESUME"
         const val ACTION_STOP = "com.example.sidebar.RECORD_STOP"
+        const val ACTION_CANCEL = "com.example.sidebar.RECORD_CANCEL"
 
+        const val ACTION_RECORDING_STANDBY = "com.example.sidebar.RECORDING_STANDBY"
         const val ACTION_RECORDING_READY = "com.example.sidebar.RECORDING_READY"
         const val ACTION_RECORDING_PAUSED = "com.example.sidebar.RECORDING_PAUSED"
         const val ACTION_RECORDING_RESUMED = "com.example.sidebar.RECORDING_RESUMED"
@@ -100,16 +103,18 @@ class ScreenRecordingService : Service() {
         startId: Int
     ): Int {
         when (intent?.action) {
-            ACTION_START -> startRecording(intent)
+            ACTION_PREPARE -> prepareSession(intent)
+            ACTION_BEGIN_RECORDING -> beginRecording()
             ACTION_PAUSE -> pauseRecording()
             ACTION_RESUME -> resumeRecording()
             ACTION_STOP -> finishRecording()
+            ACTION_CANCEL -> finishRecording()
         }
 
         return START_NOT_STICKY
     }
 
-    private fun startRecording(intent: Intent) {
+    private fun prepareSession(intent: Intent) {
         if (
             projection != null ||
             preparationInProgress ||
@@ -164,6 +169,24 @@ class ScreenRecordingService : Service() {
                 mainHandler
             )
 
+            broadcastRecordingState(ACTION_RECORDING_STANDBY)
+        } catch (exception: Exception) {
+            Log.e(TAG, "Failed to prepare recording session", exception)
+            broadcastRecordingState(ACTION_RECORDING_FAILED)
+            finishRecording()
+        }
+    }
+
+    private fun beginRecording() {
+        val activeProjection = projection ?: return
+        if (
+            isRecording ||
+            preparationInProgress ||
+            isFinishing ||
+            cleanupComplete
+        ) return
+
+        try {
             val windowManager =
                 getSystemService(WINDOW_SERVICE) as WindowManager
 
@@ -211,7 +234,7 @@ class ScreenRecordingService : Service() {
                     outputIsMediaStore = prepared.outputIsMediaStore
 
                     try {
-                        virtualDisplay = projection?.createVirtualDisplay(
+                        virtualDisplay = activeProjection.createVirtualDisplay(
                             "SidebarRecording",
                             prepared.width,
                             prepared.height,
@@ -252,7 +275,7 @@ class ScreenRecordingService : Service() {
                 }
             }
         } catch (exception: Exception) {
-            Log.e(TAG, "Failed to start recording", exception)
+            Log.e(TAG, "Failed to begin recording", exception)
             broadcastRecordingState(ACTION_RECORDING_FAILED)
             finishRecording()
         }

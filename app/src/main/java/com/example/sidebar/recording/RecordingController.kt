@@ -6,7 +6,6 @@ import android.content.Intent
 class RecordingController(
     private val context: Context
 ) {
-
     fun start(audioMode: RecordingAudioMode) {
         val intent = Intent(
             context,
@@ -22,6 +21,9 @@ class RecordingController(
         context.startActivity(intent)
     }
 
+    fun beginRecording() {
+        sendAction(ScreenRecordingService.ACTION_BEGIN_RECORDING)
+    }
 
     fun pause() {
         sendAction(ScreenRecordingService.ACTION_PAUSE)
@@ -33,6 +35,10 @@ class RecordingController(
 
     fun stop() {
         sendAction(ScreenRecordingService.ACTION_STOP)
+    }
+
+    fun cancel() {
+        sendAction(ScreenRecordingService.ACTION_CANCEL)
     }
 
     private fun sendAction(action: String) {

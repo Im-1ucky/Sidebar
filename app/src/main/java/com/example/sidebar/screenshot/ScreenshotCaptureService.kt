@@ -132,11 +132,6 @@ class ScreenshotCaptureService : Service() {
         folderUri = intent.getStringExtra(EXTRA_FOLDER_URI)
             ?.let(Uri::parse)
 
-        val delaySeconds = intent.getIntExtra(
-            EXTRA_DELAY_SECONDS,
-            0
-        ).coerceIn(0, 5)
-
         createNotificationChannel()
 
         try {
@@ -177,7 +172,7 @@ class ScreenshotCaptureService : Service() {
             )
 
             Log.i(TAG, "Initializing screenshot capture session")
-            initializeCaptureSession(delaySeconds)
+            initializeCaptureSession()
 
         } catch (exception: Exception) {
             Log.e(TAG, "Unable to initialize screen capture", exception)
@@ -193,7 +188,7 @@ class ScreenshotCaptureService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun initializeCaptureSession(initialDelaySeconds: Int) {
+    private fun initializeCaptureSession() {
         val initStart = SystemClock.elapsedRealtime()
 
         val windowManager =
@@ -353,8 +348,6 @@ class ScreenshotCaptureService : Service() {
 
         Log.i(TAG, "Screenshot session ready")
 
-        // Preserve the existing initial capture behavior.
-        requestCapture(initialDelaySeconds)
     }
 
     private fun requestCapture(delaySeconds: Int) {

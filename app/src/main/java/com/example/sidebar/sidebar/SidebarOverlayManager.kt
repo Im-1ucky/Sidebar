@@ -21,14 +21,14 @@ import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import androidx.core.graphics.drawable.toDrawable
+import com.example.sidebar.R
 import com.example.sidebar.recording.RecordingController
 import com.example.sidebar.recording.ScreenRecordingService
 import com.example.sidebar.screenshot.ScreenshotCaptureService
 import kotlin.math.roundToInt
-import androidx.core.content.ContextCompat
-import androidx.core.graphics.drawable.toDrawable
-import com.example.sidebar.R
-import androidx.core.content.edit
 
 class SidebarOverlayManager(
     context: Context,
@@ -55,8 +55,10 @@ class SidebarOverlayManager(
 
     private var recordingPill: View? = null
     private var recordingTimer: TextView? = null
-    private var recordingPauseButton: TextView? = null
+    private var recordingPrimaryButton: TextView? = null
+    private var recordingSecondaryButton: TextView? = null
     private var recordingReceiverRegistered = false
+    private var recordingActive = false
     private var recordingPaused = false
     private var recordingStartedAt = 0L
     private var pausedDuration = 0L
@@ -66,7 +68,7 @@ class SidebarOverlayManager(
     private val recordingTimerRunnable = object : Runnable {
         @Suppress("DEPRECATION")
         override fun run() {
-            if (recordingPill == null) return
+            if (recordingPill == null || !recordingActive) return
 
             val elapsed = if (recordingPaused) {
                 pausedDuration
@@ -118,12 +120,16 @@ class SidebarOverlayManager(
     private val recordingReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
+                ScreenRecordingService.ACTION_RECORDING_STANDBY -> {
+                    showRecordingStandbyPill()
+                }
+
                 ScreenRecordingService.ACTION_RECORDING_READY -> {
-                    showRecordingPill()
+                    switchRecordingPillToActive()
                 }
 
                 ScreenRecordingService.ACTION_RECORDING_PAUSED -> {
-                    if (!recordingPaused) {
+                    if (recordingActive && !recordingPaused) {
                         pausedDuration +=
                             SystemClock.elapsedRealtime() - recordingStartedAt
                         recordingPaused = true
@@ -132,7 +138,7 @@ class SidebarOverlayManager(
                 }
 
                 ScreenRecordingService.ACTION_RECORDING_RESUMED -> {
-                    if (recordingPaused) {
+                    if (recordingActive && recordingPaused) {
                         recordingStartedAt = SystemClock.elapsedRealtime()
                         recordingPaused = false
                         updateRecordingPauseButton()
@@ -193,6 +199,7 @@ class SidebarOverlayManager(
         if (recordingReceiverRegistered) return
 
         val filter = IntentFilter().apply {
+            addAction(ScreenRecordingService.ACTION_RECORDING_STANDBY)
             addAction(ScreenRecordingService.ACTION_RECORDING_READY)
             addAction(ScreenRecordingService.ACTION_RECORDING_PAUSED)
             addAction(ScreenRecordingService.ACTION_RECORDING_RESUMED)
@@ -278,7 +285,6 @@ class SidebarOverlayManager(
             gravity = Gravity.TOP or Gravity.START
         }
 
-
         val params = WindowManager.LayoutParams(
             dp(12),
             dp(100),
@@ -290,7 +296,6 @@ class SidebarOverlayManager(
             gravity = Gravity.TOP or Gravity.START
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            // Restore the previously saved edge.
             anchoredLeft = screenshotPreferences.getBoolean(
                 KEY_SIDEBAR_LEFT,
                 false
@@ -302,7 +307,6 @@ class SidebarOverlayManager(
                 screenWidth() - dp(12)
             }
 
-            // Restore the previously saved vertical position.
             y = screenshotPreferences.getInt(
                 KEY_SIDEBAR_Y,
                 (screenHeight() - dp(100)) / 2
@@ -343,7 +347,6 @@ class SidebarOverlayManager(
                 updateOverlayLayout()
             },
 
-
             onDragFinished = { rawX ->
                 anchoredLeft = rawX < screenWidth() / 2f
                 params.width = dp(12)
@@ -356,7 +359,6 @@ class SidebarOverlayManager(
 
                 clampPosition(params, false)
 
-                // Persist both the selected edge and vertical position.
                 screenshotPreferences.edit {
                     putBoolean(KEY_SIDEBAR_LEFT, anchoredLeft)
                         .putInt(KEY_SIDEBAR_Y, params.y)
@@ -364,6 +366,7 @@ class SidebarOverlayManager(
 
                 updateOverlayLayout()
             },
+
             onDragModeChanged = { active ->
                 if (overlay?.isExpanded != true) {
                     params.width = dp(if (active) 20 else 12)
@@ -412,51 +415,6 @@ class SidebarOverlayManager(
         try {
             windowManager.addView(outsideView, outsideParams)
             windowManager.addView(sidebarView, params)
-
-            Log.i(
-                TAG,
-                "Overlay debug BEFORE LAYOUT: " +
-                        "attached=${sidebarView.isAttachedToWindow}, " +
-                        "width=${sidebarView.width}, height=${sidebarView.height}, " +
-                        "x=${params.x}, y=${params.y}, " +
-                        "visibility=${sidebarView.visibility}, " +
-                        "shown=${sidebarView.isShown}"
-            )
-
-            sidebarView.post {
-                val currentParams =
-                    sidebarView.layoutParams as? WindowManager.LayoutParams
-
-                val location = IntArray(2)
-                sidebarView.getLocationOnScreen(location)
-
-                Log.i(
-                    TAG,
-                    "Screen debug: " +
-                            "screenWidth=${screenWidth()}, " +
-                            "screenHeight=${screenHeight()}, " +
-                            "viewX=${location[0]}, viewY=${location[1]}, " +
-                            "viewWidth=${sidebarView.width}, " +
-                            "viewHeight=${sidebarView.height}"
-                )
-
-                Log.i(
-                    TAG,
-                    "Overlay debug AFTER LAYOUT: " +
-                            "attached=${sidebarView.isAttachedToWindow}, " +
-                            "width=${sidebarView.width}, " +
-                            "height=${sidebarView.height}, " +
-                            "x=${currentParams?.x}, " +
-                            "y=${currentParams?.y}, " +
-                            "visibility=${sidebarView.visibility}, " +
-                            "shown=${sidebarView.isShown}"
-                )
-            }
-
-            Log.i(
-                TAG,
-                "Sidebar added; attached=${sidebarView.isAttachedToWindow}"
-            )
 
             appContext.registerComponentCallbacks(configurationCallbacks)
             callbacksRegistered = true
@@ -536,13 +494,11 @@ class SidebarOverlayManager(
             (screenWidth() - params.width).coerceAtLeast(0)
         )
 
-        val fallbackHeight = dp(if (expanded) 360 else 100)
-        val viewHeight = overlay?.height?.takeIf { it > 0 }
-            ?: fallbackHeight
+        val targetHeight = dp(if (expanded) 360 else 100)
 
         params.y = params.y.coerceIn(
             0,
-            (screenHeight() - viewHeight).coerceAtLeast(0)
+            (screenHeight() - targetHeight).coerceAtLeast(0)
         )
     }
 
@@ -799,13 +755,14 @@ class SidebarOverlayManager(
         }
     }
 
-    private fun showRecordingPill() {
+    private fun showRecordingStandbyPill() {
         if (recordingPill != null) return
         if (!Settings.canDrawOverlays(appContext)) return
 
+        recordingActive = false
         recordingPaused = false
         pausedDuration = 0L
-        recordingStartedAt = SystemClock.elapsedRealtime()
+        recordingStartedAt = 0L
 
         val pill = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -832,17 +789,19 @@ class SidebarOverlayManager(
             LinearLayout.LayoutParams(dp(64), dp(48))
         )
 
-        val pauseButton = TextView(appContext).apply {
-            text = "Ⅱ"
+        val primaryButton = TextView(appContext).apply {
+            text = "●"
             textSize = 20f
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            contentDescription = "Pause recording"
+            setTextColor(Color.rgb(255, 82, 82))
+            contentDescription = "Start recording"
             isClickable = true
             isFocusable = true
 
             setOnClickListener {
-                if (recordingPaused) {
+                if (!recordingActive) {
+                    recordingController.beginRecording()
+                } else if (recordingPaused) {
                     recordingController.resume()
                 } else {
                     recordingController.pause()
@@ -850,29 +809,35 @@ class SidebarOverlayManager(
             }
         }
 
-        recordingPauseButton = pauseButton
+        recordingPrimaryButton = primaryButton
 
         pill.addView(
-            pauseButton,
+            primaryButton,
             LinearLayout.LayoutParams(dp(44), dp(48))
         )
 
-        val stopButton = TextView(appContext).apply {
-            text = "■"
-            textSize = 20f
+        val secondaryButton = TextView(appContext).apply {
+            text = "×"
+            textSize = 24f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            contentDescription = "Stop recording"
+            contentDescription = "Close screen recorder"
             isClickable = true
             isFocusable = true
 
             setOnClickListener {
-                recordingController.stop()
+                if (!recordingActive) {
+                    recordingController.cancel()
+                } else {
+                    recordingController.stop()
+                }
             }
         }
 
+        recordingSecondaryButton = secondaryButton
+
         pill.addView(
-            stopButton,
+            secondaryButton,
             LinearLayout.LayoutParams(dp(44), dp(48))
         )
 
@@ -897,19 +862,46 @@ class SidebarOverlayManager(
         try {
             windowManager.addView(pill, params)
             recordingPill = pill
-
-            recordingHandler.removeCallbacks(recordingTimerRunnable)
-            recordingHandler.post(recordingTimerRunnable)
         } catch (exception: Exception) {
             recordingPill = null
             recordingTimer = null
-            recordingPauseButton = null
-            Log.e(TAG, "Unable to show recording pill", exception)
+            recordingPrimaryButton = null
+            recordingSecondaryButton = null
+            Log.e(TAG, "Unable to show recording standby pill", exception)
         }
     }
 
+    private fun switchRecordingPillToActive() {
+        if (recordingPill == null) {
+            showRecordingStandbyPill()
+        }
+
+        recordingActive = true
+        recordingPaused = false
+        pausedDuration = 0L
+        recordingStartedAt = SystemClock.elapsedRealtime()
+
+        recordingPrimaryButton?.apply {
+            text = "Ⅱ"
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            contentDescription = "Pause recording"
+        }
+
+        recordingSecondaryButton?.apply {
+            text = "■"
+            textSize = 20f
+            contentDescription = "Stop recording"
+        }
+
+        recordingHandler.removeCallbacks(recordingTimerRunnable)
+        recordingHandler.post(recordingTimerRunnable)
+    }
+
     private fun updateRecordingPauseButton() {
-        recordingPauseButton?.apply {
+        if (!recordingActive) return
+
+        recordingPrimaryButton?.apply {
             text = if (recordingPaused) "▶" else "Ⅱ"
             contentDescription = if (recordingPaused) {
                 "Resume recording"
@@ -934,7 +926,9 @@ class SidebarOverlayManager(
 
         recordingPill = null
         recordingTimer = null
-        recordingPauseButton = null
+        recordingPrimaryButton = null
+        recordingSecondaryButton = null
+        recordingActive = false
         recordingPaused = false
         recordingStartedAt = 0L
         pausedDuration = 0L
@@ -969,7 +963,6 @@ class SidebarOverlayManager(
         }
     }
 
-
     private fun screenWidth(): Int =
         windowManager.currentWindowMetrics.bounds.width()
 
@@ -978,7 +971,6 @@ class SidebarOverlayManager(
 
     private fun dp(value: Int): Int =
         (value * appContext.resources.displayMetrics.density).roundToInt()
-
 
     private companion object {
         const val TAG = "SidebarOverlayManager"

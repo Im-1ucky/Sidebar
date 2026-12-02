@@ -44,22 +44,10 @@ class RecordingConsentActivity : ComponentActivity() {
                     this,
                     ScreenRecordingService::class.java
                 ).apply {
-                    action = ScreenRecordingService.ACTION_START
-
-                    putExtra(
-                        ScreenRecordingService.EXTRA_RESULT_CODE,
-                        result.resultCode
-                    )
-
-                    putExtra(
-                        ScreenRecordingService.EXTRA_RESULT_DATA,
-                        result.data
-                    )
-
-                    putExtra(
-                        ScreenRecordingService.EXTRA_AUDIO_MODE,
-                        audioMode.name
-                    )
+                    action = ScreenRecordingService.ACTION_PREPARE
+                    putExtra(ScreenRecordingService.EXTRA_RESULT_CODE, result.resultCode)
+                    putExtra(ScreenRecordingService.EXTRA_RESULT_DATA, result.data)
+                    putExtra(ScreenRecordingService.EXTRA_AUDIO_MODE, audioMode.name)
                 }
 
                 try {
