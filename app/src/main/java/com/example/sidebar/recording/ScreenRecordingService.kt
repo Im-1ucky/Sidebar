@@ -8,14 +8,19 @@ import android.app.Service
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -24,18 +29,22 @@ import android.provider.MediaStore
 import android.util.Log
 import android.view.WindowManager
 import androidx.core.content.edit
+import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class ScreenRecordingService : Service() {
 
     companion object {
         const val ACTION_PREPARE = "com.example.sidebar.RECORD_PREPARE"
         const val ACTION_BEGIN_RECORDING = "com.example.sidebar.RECORD_BEGIN"
+        const val ACTION_UPDATE_CROP = "com.example.sidebar.RECORD_UPDATE_CROP"
         const val ACTION_PAUSE = "com.example.sidebar.RECORD_PAUSE"
         const val ACTION_RESUME = "com.example.sidebar.RECORD_RESUME"
         const val ACTION_STOP = "com.example.sidebar.RECORD_STOP"
@@ -52,6 +61,11 @@ class ScreenRecordingService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
 
+        const val EXTRA_CROP_LEFT = "crop_left"
+        const val EXTRA_CROP_TOP = "crop_top"
+        const val EXTRA_CROP_RIGHT = "crop_right"
+        const val EXTRA_CROP_BOTTOM = "crop_bottom"
+
         private const val TAG = "ScreenRecording"
         private const val CHANNEL_ID = "sidebar_recording"
         private const val NOTIFICATION_ID = 2002
@@ -62,6 +76,11 @@ class ScreenRecordingService : Service() {
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var recorder: MediaRecorder? = null
+    private var cropImageReader: ImageReader? = null
+    private var cropWorkerThread: HandlerThread? = null
+    private var cropWorkerHandler: Handler? = null
+    private var reusableScreenBitmap: Bitmap? = null
+
     private var outputUri: Uri? = null
     private var outputIsMediaStore = false
     private var isRecording = false
@@ -70,6 +89,14 @@ class ScreenRecordingService : Service() {
     private var cleanupComplete = false
     private var preparationInProgress = false
     private var audioMode = RecordingAudioMode.NONE
+
+    private val cropFrameActive = AtomicBoolean(false)
+    private val liveCropLeft = AtomicInteger(0)
+    private val liveCropTop = AtomicInteger(0)
+    private var screenWidthPx = 0
+    private var screenHeightPx = 0
+    private var lockedCropWidth = 0
+    private var lockedCropHeight = 0
 
     private val recordingExecutor: ExecutorService =
         Executors.newSingleThreadExecutor()
@@ -81,9 +108,12 @@ class ScreenRecordingService : Service() {
         val descriptor: ParcelFileDescriptor,
         val outputUri: Uri,
         val outputIsMediaStore: Boolean,
-        val width: Int,
-        val height: Int,
-        val density: Int
+        val videoWidth: Int,
+        val videoHeight: Int,
+        val screenWidth: Int,
+        val screenHeight: Int,
+        val density: Int,
+        val initialCropRect: Rect?
     )
 
     private fun broadcastRecordingState(action: String) {
@@ -104,7 +134,8 @@ class ScreenRecordingService : Service() {
     ): Int {
         when (intent?.action) {
             ACTION_PREPARE -> prepareSession(intent)
-            ACTION_BEGIN_RECORDING -> beginRecording()
+            ACTION_BEGIN_RECORDING -> beginRecording(intent)
+            ACTION_UPDATE_CROP -> updateCropPosition(intent)
             ACTION_PAUSE -> pauseRecording()
             ACTION_RESUME -> resumeRecording()
             ACTION_STOP -> stopCurrentClip()
@@ -112,6 +143,19 @@ class ScreenRecordingService : Service() {
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun updateCropPosition(intent: Intent) {
+        if (!cropFrameActive.get() || screenWidthPx <= 0 || screenHeightPx <= 0) return
+
+        val left = intent.getIntExtra(EXTRA_CROP_LEFT, liveCropLeft.get())
+        val top = intent.getIntExtra(EXTRA_CROP_TOP, liveCropTop.get())
+
+        val maxLeft = (screenWidthPx - lockedCropWidth).coerceAtLeast(0)
+        val maxTop = (screenHeightPx - lockedCropHeight).coerceAtLeast(0)
+
+        liveCropLeft.set(left.coerceIn(0, maxLeft))
+        liveCropTop.set(top.coerceIn(0, maxTop))
     }
 
     private fun prepareSession(intent: Intent) {
@@ -177,7 +221,7 @@ class ScreenRecordingService : Service() {
         }
     }
 
-    private fun beginRecording() {
+    private fun beginRecording(intent: Intent) {
         val activeProjection = projection ?: return
         if (
             isRecording ||
@@ -191,20 +235,49 @@ class ScreenRecordingService : Service() {
                 getSystemService(WINDOW_SERVICE) as WindowManager
 
             val bounds = windowManager.currentWindowMetrics.bounds
-            val width = (bounds.width() / 2) * 2
-            val height = (bounds.height() / 2) * 2
+            val fullWidth = (bounds.width() / 2) * 2
+            val fullHeight = (bounds.height() / 2) * 2
 
-            require(width > 0 && height > 0) {
+            require(fullWidth > 0 && fullHeight > 0) {
                 "Invalid screen dimensions"
             }
 
+            val cropLeft = intent.getIntExtra(EXTRA_CROP_LEFT, -1)
+            val cropTop = intent.getIntExtra(EXTRA_CROP_TOP, -1)
+            val cropRight = intent.getIntExtra(EXTRA_CROP_RIGHT, -1)
+            val cropBottom = intent.getIntExtra(EXTRA_CROP_BOTTOM, -1)
+
+            val validCropRect: Rect? = if (
+                cropLeft >= 0 && cropTop >= 0 &&
+                cropRight > cropLeft && cropBottom > cropTop
+            ) {
+                val safeLeft = cropLeft.coerceIn(0, (fullWidth - 64).coerceAtLeast(0))
+                val safeTop = cropTop.coerceIn(0, (fullHeight - 64).coerceAtLeast(0))
+                val rawW = (cropRight - safeLeft).coerceIn(64.coerceAtMost(fullWidth), fullWidth - safeLeft)
+                val rawH = (cropBottom - safeTop).coerceIn(64.coerceAtMost(fullHeight), fullHeight - safeTop)
+                val evenW = ((rawW / 2) * 2).coerceAtLeast(2)
+                val evenH = ((rawH / 2) * 2).coerceAtLeast(2)
+                Rect(safeLeft, safeTop, safeLeft + evenW, safeTop + evenH)
+            } else {
+                null
+            }
+
+            val targetWidth = validCropRect?.width() ?: fullWidth
+            val targetHeight = validCropRect?.height() ?: fullHeight
             val density = resources.configuration.densityDpi
 
             preparationInProgress = true
 
             recordingExecutor.execute {
                 val result = runCatching {
-                    prepareRecorder(width, height, density)
+                    prepareRecorder(
+                        videoWidth = targetWidth,
+                        videoHeight = targetHeight,
+                        screenWidth = fullWidth,
+                        screenHeight = fullHeight,
+                        density = density,
+                        initialCropRect = validCropRect
+                    )
                 }
 
                 mainHandler.post {
@@ -234,16 +307,22 @@ class ScreenRecordingService : Service() {
                     outputIsMediaStore = prepared.outputIsMediaStore
 
                     try {
-                        virtualDisplay = activeProjection.createVirtualDisplay(
-                            "SidebarRecording",
-                            prepared.width,
-                            prepared.height,
-                            prepared.density,
-                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                            prepared.recorder.surface,
-                            null,
-                            null
-                        ) ?: error("Could not create virtual display")
+                        val crop = prepared.initialCropRect
+                        if (crop != null) {
+                            startCroppedCapturePipeline(activeProjection, prepared, crop)
+                        } else {
+                            cropFrameActive.set(false)
+                            virtualDisplay = activeProjection.createVirtualDisplay(
+                                "SidebarRecording",
+                                prepared.videoWidth,
+                                prepared.videoHeight,
+                                prepared.density,
+                                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                                prepared.recorder.surface,
+                                null,
+                                null
+                            ) ?: error("Could not create virtual display")
+                        }
 
                         prepared.recorder.start()
                         isRecording = true
@@ -255,6 +334,8 @@ class ScreenRecordingService : Service() {
                             "Failed to start recording",
                             exception
                         )
+
+                        releaseCropPipeline()
 
                         outputUri?.let {
                             runCatching {
@@ -281,10 +362,136 @@ class ScreenRecordingService : Service() {
         }
     }
 
+    private fun startCroppedCapturePipeline(
+        activeProjection: MediaProjection,
+        prepared: PreparedRecording,
+        crop: Rect
+    ) {
+        releaseCropPipeline()
+
+        screenWidthPx = prepared.screenWidth
+        screenHeightPx = prepared.screenHeight
+        lockedCropWidth = prepared.videoWidth
+        lockedCropHeight = prepared.videoHeight
+        liveCropLeft.set(crop.left)
+        liveCropTop.set(crop.top)
+        cropFrameActive.set(true)
+
+        val thread = HandlerThread("SidebarAreaRecord").also { it.start() }
+        val handler = Handler(thread.looper)
+        cropWorkerThread = thread
+        cropWorkerHandler = handler
+
+        val reader = ImageReader.newInstance(
+            prepared.screenWidth,
+            prepared.screenHeight,
+            PixelFormat.RGBA_8888,
+            2
+        )
+        cropImageReader = reader
+
+        val targetSurface = prepared.recorder.surface
+        val srcRect = Rect()
+        val dstRect = Rect(0, 0, prepared.videoWidth, prepared.videoHeight)
+
+        reader.setOnImageAvailableListener({ source ->
+            val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
+
+            try {
+                if (!cropFrameActive.get() || !isRecording || isPaused) {
+                    return@setOnImageAvailableListener
+                }
+
+                val plane = image.planes[0]
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * prepared.screenWidth
+                val bufferWidth = prepared.screenWidth + rowPadding / pixelStride
+
+                var screenBmp = reusableScreenBitmap
+                if (
+                    screenBmp == null ||
+                    screenBmp.isRecycled ||
+                    screenBmp.width != bufferWidth ||
+                    screenBmp.height != prepared.screenHeight
+                ) {
+                    screenBmp?.recycle()
+                    screenBmp = createBitmap(
+                        bufferWidth,
+                        prepared.screenHeight,
+                        Bitmap.Config.ARGB_8888
+                    )
+                    reusableScreenBitmap = screenBmp
+                }
+
+                plane.buffer.rewind()
+                screenBmp.copyPixelsFromBuffer(plane.buffer)
+
+                val left = liveCropLeft.get()
+                val top = liveCropTop.get()
+                srcRect.set(
+                    left,
+                    top,
+                    left + prepared.videoWidth,
+                    top + prepared.videoHeight
+                )
+
+                val canvas = targetSurface.lockCanvas(null)
+                try {
+                    canvas.drawBitmap(screenBmp, srcRect, dstRect, null)
+                } finally {
+                    targetSurface.unlockCanvasAndPost(canvas)
+                }
+            } catch (exception: Exception) {
+                if (cropFrameActive.get()) {
+                    Log.w(TAG, "Dropped cropped video frame", exception)
+                }
+            } finally {
+                image.close()
+            }
+        }, handler)
+
+        virtualDisplay = activeProjection.createVirtualDisplay(
+            "SidebarAreaRecording",
+            prepared.screenWidth,
+            prepared.screenHeight,
+            prepared.density,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            reader.surface,
+            null,
+            handler
+        ) ?: error("Could not create virtual display for area recording")
+    }
+
+    private fun releaseCropPipeline() {
+        cropFrameActive.set(false)
+
+        try {
+            cropImageReader?.setOnImageAvailableListener(null, null)
+            cropImageReader?.close()
+        } catch (_: Exception) {
+        }
+        cropImageReader = null
+
+        cropWorkerThread?.quitSafely()
+        cropWorkerThread = null
+        cropWorkerHandler = null
+
+        reusableScreenBitmap?.let {
+            if (!it.isRecycled) {
+                it.recycle()
+            }
+        }
+        reusableScreenBitmap = null
+    }
+
     private fun prepareRecorder(
-        width: Int,
-        height: Int,
-        density: Int
+        videoWidth: Int,
+        videoHeight: Int,
+        screenWidth: Int,
+        screenHeight: Int,
+        density: Int,
+        initialCropRect: Rect?
     ): PreparedRecording {
         val timestamp = SimpleDateFormat(
             "yyyyMMdd_HHmmss",
@@ -390,7 +597,7 @@ class ScreenRecordingService : Service() {
                 MediaRecorder.VideoEncoder.H264
             )
 
-            configuredRecorder.setVideoSize(width, height)
+            configuredRecorder.setVideoSize(videoWidth, videoHeight)
             configuredRecorder.setVideoFrameRate(30)
             configuredRecorder.setVideoEncodingBitRate(8_000_000)
 
@@ -410,9 +617,12 @@ class ScreenRecordingService : Service() {
                 descriptor = outputDescriptor,
                 outputUri = finalOutputUri,
                 outputIsMediaStore = isMediaStore,
-                width = width,
-                height = height,
-                density = density
+                videoWidth = videoWidth,
+                videoHeight = videoHeight,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight,
+                density = density,
+                initialCropRect = initialCropRect
             )
         } catch (exception: Exception) {
             createdRecorder?.let {
@@ -478,6 +688,8 @@ class ScreenRecordingService : Service() {
 
     private fun stopCurrentClip() {
         if (!isRecording || isFinishing || cleanupComplete) return
+
+        releaseCropPipeline()
 
         try {
             recorder?.stop()
@@ -552,8 +764,6 @@ class ScreenRecordingService : Service() {
         isFinishing = true
 
         if (preparationInProgress) {
-            // The worker retains ownership of its local resources
-            // until preparation returns.
             runCatching {
                 projection?.stop()
             }
@@ -566,6 +776,8 @@ class ScreenRecordingService : Service() {
     private fun completeCloseSession() {
         if (cleanupComplete) return
         cleanupComplete = true
+
+        releaseCropPipeline()
 
         try {
             if (isRecording) {

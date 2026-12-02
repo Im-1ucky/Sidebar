@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -50,12 +51,18 @@ class SidebarOverlayManager(
 
     private val recordingController = RecordingController(appContext)
 
+    // Shared area selection overlay state
+    private var areaView: AreaSelectionOverlayView? = null
+    private var areaParams: WindowManager.LayoutParams? = null
+    private var areaModeActive = false
+
     // Shared sketch overlay state
     private var annotationView: AnnotationOverlayView? = null
     private var annotationParams: WindowManager.LayoutParams? = null
     private var penModeActive = false
 
     private var screenshotPill: View? = null
+    private var screenshotAreaButton: ImageView? = null
     private var screenshotPenButton: ImageView? = null
     private var screenshotPenDrawer: View? = null
     private var screenshotReceiverRegistered = false
@@ -64,6 +71,7 @@ class SidebarOverlayManager(
     private var recordingTimer: TextView? = null
     private var recordingPrimaryButton: TextView? = null
     private var recordingSecondaryButton: TextView? = null
+    private var recordingAreaButton: ImageView? = null
     private var recordingPenButton: ImageView? = null
     private var recordingPenDrawer: View? = null
     private var recordingReceiverRegistered = false
@@ -121,6 +129,12 @@ class SidebarOverlayManager(
 
                 ScreenshotCaptureService.ACTION_SESSION_FAILED -> {
                     removeScreenshotPill()
+                }
+
+                ScreenshotCaptureService.ACTION_CAPTURE_FINISHED -> {
+                    if (areaModeActive) {
+                        areaView?.visibility = View.VISIBLE
+                    }
                 }
             }
         }
@@ -180,6 +194,7 @@ class SidebarOverlayManager(
         val filter = IntentFilter().apply {
             addAction(ScreenshotCaptureService.ACTION_SESSION_READY)
             addAction(ScreenshotCaptureService.ACTION_SESSION_FAILED)
+            addAction(ScreenshotCaptureService.ACTION_CAPTURE_FINISHED)
         }
 
         ContextCompat.registerReceiver(
@@ -459,6 +474,25 @@ class SidebarOverlayManager(
             windowManager.updateViewLayout(outsideView, outsideParams)
         }
 
+        areaView?.let { selectionView ->
+            areaParams?.let { selectionParams ->
+                if (selectionView.isAttachedToWindow) {
+                    if (selectionView.activeRecordingMode) {
+                        selectionParams.x = selectionParams.x.coerceIn(
+                            0,
+                            (screenWidth() - selectionParams.width).coerceAtLeast(0)
+                        )
+                        selectionParams.y = selectionParams.y.coerceIn(
+                            0,
+                            (screenHeight() - selectionParams.height).coerceAtLeast(0)
+                        )
+                        recordingController.updateCropPosition(selectionParams.x, selectionParams.y)
+                    }
+                    windowManager.updateViewLayout(selectionView, selectionParams)
+                }
+            }
+        }
+
         annotationView?.let { canvasView ->
             annotationParams?.let { canvasParams ->
                 if (canvasView.isAttachedToWindow) {
@@ -528,6 +562,186 @@ class SidebarOverlayManager(
 
         if (sidebarView.isAttachedToWindow) {
             windowManager.updateViewLayout(sidebarView, params)
+        }
+    }
+
+    // --- Shared Area Selection Overlay Helpers ---
+
+    private fun setAreaModeEnabled(enabled: Boolean) {
+        if (enabled) {
+            if (!Settings.canDrawOverlays(appContext)) return
+
+            if (areaView == null) {
+                val view = AreaSelectionOverlayView(appContext).apply {
+                    activeRecordingMode = false
+                    onWindowPanBy = { dx, dy ->
+                        panActiveAreaWindow(dx, dy)
+                    }
+                }
+
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
+
+                try {
+                    windowManager.addView(view, params)
+                    areaView = view
+                    areaParams = params
+
+                    // Keep annotation canvas and control pills above the crop overlay in Z-order
+                    bringOverlayToFront(annotationView, annotationParams)
+                    bringOverlayToFront(screenshotPill)
+                    bringOverlayToFront(recordingPill)
+                } catch (exception: Exception) {
+                    Log.e(TAG, "Unable to attach area selection overlay", exception)
+                    return
+                }
+            } else {
+                setAreaOverlayStandbyMode()
+                areaView?.visibility = View.VISIBLE
+            }
+            areaModeActive = true
+        } else {
+            areaModeActive = false
+            removeAreaOverlay()
+        }
+
+        updateAreaUiState()
+    }
+
+    private fun setAreaOverlayActiveRecordingMode() {
+        val view = areaView ?: return
+        val params = areaParams ?: return
+        if (!areaModeActive) return
+
+        val rect = view.getSelectionRect()
+        val evenW = ((rect.width() / 2) * 2).coerceAtLeast(64)
+        val evenH = ((rect.height() / 2) * 2).coerceAtLeast(64)
+        val clampedLeft = rect.left.coerceIn(0, (screenWidth() - evenW).coerceAtLeast(0))
+        val clampedTop = rect.top.coerceIn(0, (screenHeight() - evenH).coerceAtLeast(0))
+
+        view.activeRecordingMode = true
+        params.x = clampedLeft
+        params.y = clampedTop
+        params.width = evenW
+        params.height = evenH
+
+        if (view.isAttachedToWindow) {
+            runCatching {
+                windowManager.updateViewLayout(view, params)
+            }
+        }
+    }
+
+    private fun setAreaOverlayStandbyMode() {
+        val view = areaView ?: return
+        val params = areaParams ?: return
+
+        if (view.activeRecordingMode) {
+            val restoredRect = Rect(
+                params.x,
+                params.y,
+                params.x + params.width,
+                params.y + params.height
+            )
+            view.activeRecordingMode = false
+            params.x = 0
+            params.y = 0
+            params.width = WindowManager.LayoutParams.MATCH_PARENT
+            params.height = WindowManager.LayoutParams.MATCH_PARENT
+
+            if (view.isAttachedToWindow) {
+                runCatching {
+                    windowManager.updateViewLayout(view, params)
+                }
+            }
+            view.setSelectionBounds(restoredRect)
+        }
+    }
+
+    private fun panActiveAreaWindow(dx: Int, dy: Int) {
+        val view = areaView ?: return
+        val params = areaParams ?: return
+        if (!view.activeRecordingMode || !view.isAttachedToWindow) return
+
+        val maxLeft = (screenWidth() - params.width).coerceAtLeast(0)
+        val maxTop = (screenHeight() - params.height).coerceAtLeast(0)
+
+        params.x = (params.x + dx).coerceIn(0, maxLeft)
+        params.y = (params.y + dy).coerceIn(0, maxTop)
+
+        runCatching {
+            windowManager.updateViewLayout(view, params)
+        }
+
+        recordingController.updateCropPosition(params.x, params.y)
+    }
+
+    private fun bringOverlayToFront(
+        view: View?,
+        explicitParams: WindowManager.LayoutParams? = null
+    ) {
+        val target = view ?: return
+        if (!target.isAttachedToWindow) return
+        val params = explicitParams
+            ?: (target.layoutParams as? WindowManager.LayoutParams)
+            ?: return
+
+        runCatching {
+            windowManager.removeView(target)
+            windowManager.addView(target, params)
+        }
+    }
+
+    private fun updateAreaUiState() {
+        val activeBg = GradientDrawable().apply {
+            setColor(Color.rgb(59, 130, 246))
+            cornerRadius = dp(20).toFloat()
+        }
+
+        screenshotAreaButton?.background = if (areaModeActive) activeBg else null
+        recordingAreaButton?.background = if (areaModeActive) activeBg else null
+    }
+
+    private fun removeAreaOverlay() {
+        areaModeActive = false
+        areaView?.let { view ->
+            try {
+                if (view.isAttachedToWindow) {
+                    windowManager.removeView(view)
+                }
+            } catch (exception: Exception) {
+                Log.e(TAG, "Unable to remove area overlay", exception)
+            }
+        }
+        areaView = null
+        areaParams = null
+        updateAreaUiState()
+    }
+
+    private fun removeAreaOverlayIfUnused() {
+        if (screenshotPill != null || recordingPill != null) return
+        removeAreaOverlay()
+    }
+
+    private fun createAreaButton(onToggle: () -> Unit): ImageView {
+        return ImageView(appContext).apply {
+            setImageResource(android.R.drawable.ic_menu_crop)
+            setColorFilter(Color.WHITE)
+            contentDescription = "Toggle area capture"
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setOnClickListener { onToggle() }
         }
     }
 
@@ -849,6 +1063,8 @@ class SidebarOverlayManager(
                     0
                 )
 
+                val crop = if (areaModeActive) areaView?.getSelectionRect() else null
+
                 val intent = Intent(
                     appContext,
                     ScreenshotCaptureService::class.java
@@ -858,12 +1074,30 @@ class SidebarOverlayManager(
                         ScreenshotCaptureService.EXTRA_DELAY_SECONDS,
                         delay
                     )
+                    if (crop != null) {
+                        putExtra(ScreenshotCaptureService.EXTRA_CROP_LEFT, crop.left)
+                        putExtra(ScreenshotCaptureService.EXTRA_CROP_TOP, crop.top)
+                        putExtra(ScreenshotCaptureService.EXTRA_CROP_RIGHT, crop.right)
+                        putExtra(ScreenshotCaptureService.EXTRA_CROP_BOTTOM, crop.bottom)
+                    }
                 }
 
-                try {
-                    appContext.startService(intent)
-                } catch (exception: Exception) {
-                    Log.e(TAG, "Unable to request screenshot", exception)
+                if (crop != null) {
+                    areaView?.visibility = View.INVISIBLE
+                    recordingHandler.postDelayed({
+                        try {
+                            appContext.startService(intent)
+                        } catch (exception: Exception) {
+                            areaView?.visibility = View.VISIBLE
+                            Log.e(TAG, "Unable to request area screenshot", exception)
+                        }
+                    }, 60L)
+                } else {
+                    try {
+                        appContext.startService(intent)
+                    } catch (exception: Exception) {
+                        Log.e(TAG, "Unable to request screenshot", exception)
+                    }
                 }
             }
         }
@@ -871,6 +1105,16 @@ class SidebarOverlayManager(
         topBar.addView(
             cameraButton,
             LinearLayout.LayoutParams(dp(48), dp(48))
+        )
+
+        val areaButton = createAreaButton {
+            setAreaModeEnabled(!areaModeActive)
+        }
+        screenshotAreaButton = areaButton
+
+        topBar.addView(
+            areaButton,
+            LinearLayout.LayoutParams(dp(44), dp(48))
         )
 
         val penButton = createPenButton {
@@ -911,7 +1155,7 @@ class SidebarOverlayManager(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = ((screenWidth() - dp(192)) / 2).coerceAtLeast(0)
+            x = ((screenWidth() - dp(236)) / 2).coerceAtLeast(0)
             y = dp(100)
         }
 
@@ -928,15 +1172,17 @@ class SidebarOverlayManager(
             )
         )
 
-        val drawer = createPenDrawer(leftMarginPx = dp(56))
+        val drawer = createPenDrawer(leftMarginPx = dp(100))
         screenshotPenDrawer = drawer
         root.addView(drawer)
 
         try {
             windowManager.addView(root, params)
             screenshotPill = root
+            updateAreaUiState()
             updatePenUiState()
         } catch (exception: Exception) {
+            screenshotAreaButton = null
             screenshotPenButton = null
             screenshotPenDrawer = null
             Log.e(TAG, "Unable to show screenshot pill", exception)
@@ -955,8 +1201,10 @@ class SidebarOverlayManager(
         }
 
         screenshotPill = null
+        screenshotAreaButton = null
         screenshotPenButton = null
         screenshotPenDrawer = null
+        removeAreaOverlayIfUnused()
         removeAnnotationOverlayIfUnused()
     }
 
@@ -987,6 +1235,7 @@ class SidebarOverlayManager(
         recordingPaused = false
         pausedDuration = 0L
         recordingStartedAt = 0L
+        setAreaOverlayStandbyMode()
 
         if (recordingPill != null) {
             recordingTimer?.text = appContext.getString(R.string.recording_timer_initial)
@@ -1003,6 +1252,9 @@ class SidebarOverlayManager(
                 textSize = 24f
                 contentDescription = "Close screen recorder"
             }
+
+            recordingAreaButton?.isEnabled = true
+            recordingAreaButton?.alpha = 1f
             return
         }
 
@@ -1049,7 +1301,12 @@ class SidebarOverlayManager(
 
             setOnClickListener {
                 if (!recordingActive) {
-                    recordingController.beginRecording()
+                    val cropRect = if (areaModeActive) {
+                        areaView?.getSelectionRect()
+                    } else {
+                        null
+                    }
+                    recordingController.beginRecording(cropRect)
                 } else if (recordingPaused) {
                     recordingController.resume()
                 } else {
@@ -1062,6 +1319,18 @@ class SidebarOverlayManager(
 
         topBar.addView(
             primaryButton,
+            LinearLayout.LayoutParams(dp(44), dp(48))
+        )
+
+        val areaButton = createAreaButton {
+            if (!recordingActive) {
+                setAreaModeEnabled(!areaModeActive)
+            }
+        }
+        recordingAreaButton = areaButton
+
+        topBar.addView(
+            areaButton,
             LinearLayout.LayoutParams(dp(44), dp(48))
         )
 
@@ -1109,7 +1378,7 @@ class SidebarOverlayManager(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = ((screenWidth() - dp(252)) / 2).coerceAtLeast(0)
+            x = ((screenWidth() - dp(296)) / 2).coerceAtLeast(0)
             y = dp(100)
         }
 
@@ -1126,19 +1395,21 @@ class SidebarOverlayManager(
             )
         )
 
-        val drawer = createPenDrawer(leftMarginPx = dp(114))
+        val drawer = createPenDrawer(leftMarginPx = dp(158))
         recordingPenDrawer = drawer
         root.addView(drawer)
 
         try {
             windowManager.addView(root, params)
             recordingPill = root
+            updateAreaUiState()
             updatePenUiState()
         } catch (exception: Exception) {
             recordingPill = null
             recordingTimer = null
             recordingPrimaryButton = null
             recordingSecondaryButton = null
+            recordingAreaButton = null
             recordingPenButton = null
             recordingPenDrawer = null
             Log.e(TAG, "Unable to show recording standby pill", exception)
@@ -1154,6 +1425,11 @@ class SidebarOverlayManager(
         recordingPaused = false
         pausedDuration = 0L
         recordingStartedAt = SystemClock.elapsedRealtime()
+
+        // Shrink area window to exact crop bounds so outside touches work normally
+        setAreaOverlayActiveRecordingMode()
+        recordingAreaButton?.isEnabled = false
+        recordingAreaButton?.alpha = 0.45f
 
         recordingPrimaryButton?.apply {
             text = "Ⅱ"
@@ -1202,12 +1478,14 @@ class SidebarOverlayManager(
         recordingTimer = null
         recordingPrimaryButton = null
         recordingSecondaryButton = null
+        recordingAreaButton = null
         recordingPenButton = null
         recordingPenDrawer = null
         recordingActive = false
         recordingPaused = false
         recordingStartedAt = 0L
         pausedDuration = 0L
+        removeAreaOverlayIfUnused()
         removeAnnotationOverlayIfUnused()
     }
 

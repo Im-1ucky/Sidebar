@@ -28,6 +28,11 @@ class AnnotationOverlayView(context: Context) : View(context) {
         strokeWidth = 4f * resources.displayMetrics.density
     }
 
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!drawingEnabled) return false
 
@@ -49,7 +54,14 @@ class AnnotationOverlayView(context: Context) : View(context) {
                 return true
             }
 
-            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_UP -> {
+                activePath?.lineTo(x, y)
+                activePath = null
+                invalidate()
+                performClick()
+                return true
+            }
+
             MotionEvent.ACTION_CANCEL -> {
                 activePath?.lineTo(x, y)
                 activePath = null

@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -29,6 +30,8 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.core.content.edit
+import androidx.core.graphics.createBitmap
 import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -36,8 +39,6 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import androidx.core.graphics.createBitmap
-import androidx.core.content.edit
 
 class ScreenshotCaptureService : Service() {
 
@@ -52,6 +53,9 @@ class ScreenshotCaptureService : Service() {
     private val captureRequested = AtomicBoolean(false)
     private val captureRequestedAtMs = AtomicLong(0L)
     private val captureTapAtMs = AtomicLong(0L)
+
+    @Volatile
+    private var pendingCropRect: Rect? = null
 
     // JPEG compression and storage writing happen on this separate thread.
     private val saveExecutor = Executors.newSingleThreadExecutor()
@@ -87,11 +91,25 @@ class ScreenshotCaptureService : Service() {
                     0
                 ).coerceIn(0, 5)
 
+                val cropLeft = intent.getIntExtra(EXTRA_CROP_LEFT, -1)
+                val cropTop = intent.getIntExtra(EXTRA_CROP_TOP, -1)
+                val cropRight = intent.getIntExtra(EXTRA_CROP_RIGHT, -1)
+                val cropBottom = intent.getIntExtra(EXTRA_CROP_BOTTOM, -1)
+
+                pendingCropRect = if (
+                    cropLeft >= 0 && cropTop >= 0 &&
+                    cropRight > cropLeft && cropBottom > cropTop
+                ) {
+                    Rect(cropLeft, cropTop, cropRight, cropBottom)
+                } else {
+                    null
+                }
+
                 captureTapAtMs.set(SystemClock.elapsedRealtime())
 
                 Log.i(
                     TAG,
-                    "Capture tapped; configured delay=${delaySeconds}s"
+                    "Capture tapped; configured delay=${delaySeconds}s, crop=$pendingCropRect"
                 )
 
                 requestCapture(delaySeconds)
@@ -252,7 +270,7 @@ class ScreenshotCaptureService : Service() {
 
                 paddedBitmap.copyPixelsFromBuffer(plane.buffer)
 
-                val bitmap = Bitmap.createBitmap(
+                val fullBitmap = Bitmap.createBitmap(
                     paddedBitmap,
                     0,
                     0,
@@ -262,13 +280,35 @@ class ScreenshotCaptureService : Service() {
 
                 paddedBitmap.recycle()
 
+                val crop = pendingCropRect
+                pendingCropRect = null
+
+                val bitmap = if (crop != null) {
+                    val safeLeft = crop.left.coerceIn(0, width - 1)
+                    val safeTop = crop.top.coerceIn(0, height - 1)
+                    val safeRight = crop.right.coerceIn(safeLeft + 1, width)
+                    val safeBottom = crop.bottom.coerceIn(safeTop + 1, height)
+
+                    Bitmap.createBitmap(
+                        fullBitmap,
+                        safeLeft,
+                        safeTop,
+                        safeRight - safeLeft,
+                        safeBottom - safeTop
+                    ).also {
+                        if (it !== fullBitmap) fullBitmap.recycle()
+                    }
+                } else {
+                    fullBitmap
+                }
+
                 Log.i(
                     TAG,
                     "BITMAP_READY: processing=" +
                             "${SystemClock.elapsedRealtime() - bitmapStart}ms"
                 )
 
-                // Give immediate visual feedback before JPEG compression.
+                // Restore area selection scrim & give immediate visual feedback.
                 showFlash()
 
                 // The capture thread is now free to receive future frames.
@@ -347,7 +387,6 @@ class ScreenshotCaptureService : Service() {
         )
 
         Log.i(TAG, "Screenshot session ready")
-
     }
 
     private fun requestCapture(delaySeconds: Int) {
@@ -427,7 +466,6 @@ class ScreenshotCaptureService : Service() {
                 Log.e(TAG, "SAVE_FAILED: output stream is null")
                 return false
             }
-
 
             val compressionStart = SystemClock.elapsedRealtime()
 
@@ -512,6 +550,10 @@ class ScreenshotCaptureService : Service() {
 
     private fun showFlash() {
         mainHandler.post {
+            sendBroadcast(
+                Intent(ACTION_CAPTURE_FINISHED).setPackage(packageName)
+            )
+
             val windowManager =
                 getSystemService(WINDOW_SERVICE) as WindowManager
 
@@ -673,6 +715,11 @@ class ScreenshotCaptureService : Service() {
         const val EXTRA_FOLDER_URI = "screenshot_folder_uri"
         const val EXTRA_DELAY_SECONDS = "screenshot_delay_seconds"
 
+        const val EXTRA_CROP_LEFT = "crop_left"
+        const val EXTRA_CROP_TOP = "crop_top"
+        const val EXTRA_CROP_RIGHT = "crop_right"
+        const val EXTRA_CROP_BOTTOM = "crop_bottom"
+
         const val ACTION_CAPTURE =
             "com.example.sidebar.SCREENSHOT_CAPTURE"
 
@@ -684,5 +731,8 @@ class ScreenshotCaptureService : Service() {
 
         const val ACTION_SESSION_FAILED =
             "com.example.sidebar.SCREENSHOT_SESSION_FAILED"
+
+        const val ACTION_CAPTURE_FINISHED =
+            "com.example.sidebar.SCREENSHOT_CAPTURE_FINISHED"
     }
 }
