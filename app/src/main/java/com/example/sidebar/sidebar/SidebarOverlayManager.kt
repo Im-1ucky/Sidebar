@@ -704,7 +704,7 @@ class SidebarOverlayManager(
 
     private fun updateAreaUiState() {
         val activeBg = GradientDrawable().apply {
-            setColor(Color.rgb(59, 130, 246))
+            setColor(Color.rgb(68, 68, 72))
             cornerRadius = dp(20).toFloat()
         }
 
@@ -735,7 +735,7 @@ class SidebarOverlayManager(
 
     private fun createAreaButton(onToggle: () -> Unit): ImageView {
         return ImageView(appContext).apply {
-            setImageResource(android.R.drawable.ic_menu_crop)
+            setImageResource(R.drawable.ic_area_crop)
             setColorFilter(Color.WHITE)
             contentDescription = "Toggle area capture"
             isClickable = true
@@ -809,7 +809,7 @@ class SidebarOverlayManager(
 
     private fun updatePenUiState() {
         val activeBg = GradientDrawable().apply {
-            setColor(Color.rgb(59, 130, 246))
+            setColor(Color.rgb(68, 68, 72))
             cornerRadius = dp(20).toFloat()
         }
 
@@ -843,7 +843,7 @@ class SidebarOverlayManager(
 
     private fun createPenButton(onToggle: () -> Unit): ImageView {
         return ImageView(appContext).apply {
-            setImageResource(android.R.drawable.ic_menu_edit)
+            setImageResource(R.drawable.ic_pen_edit)
             setColorFilter(Color.WHITE)
             contentDescription = "Toggle sketch pen"
             isClickable = true
@@ -1050,7 +1050,7 @@ class SidebarOverlayManager(
         }
 
         val cameraButton = ImageView(appContext).apply {
-            setImageResource(android.R.drawable.ic_menu_camera)
+            setImageResource(R.drawable.ic_screenshot)
             setColorFilter(Color.WHITE)
             contentDescription = "Take screenshot"
             isClickable = true

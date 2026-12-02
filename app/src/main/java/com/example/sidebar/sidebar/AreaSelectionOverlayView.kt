@@ -62,13 +62,13 @@ class AreaSelectionOverlayView(context: Context) : View(context) {
     }
 
     private val activeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(59, 130, 246)
+        color = Color.WHITE
         style = Paint.Style.STROKE
         strokeWidth = 3f * density
     }
 
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(59, 130, 246)
+        color = Color.BLACK
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeWidth = 4f * density

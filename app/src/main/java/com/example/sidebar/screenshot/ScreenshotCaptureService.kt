@@ -39,6 +39,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import com.example.sidebar.R
 
 class ScreenshotCaptureService : Service() {
 
@@ -699,7 +700,7 @@ class ScreenshotCaptureService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Taking screenshot")
             .setContentText("Capturing the screen")
-            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setSmallIcon(R.drawable.ic_screenshot)
             .setOngoing(true)
             .build()
     }

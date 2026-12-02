@@ -38,6 +38,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import com.example.sidebar.R
 
 class ScreenRecordingService : Service() {
 
@@ -845,9 +846,7 @@ class ScreenRecordingService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Sidebar screen recorder")
             .setContentText("Screen recording is active")
-            .setSmallIcon(
-                android.R.drawable.presence_video_online
-            )
+            .setSmallIcon(R.drawable.ic_screen_record)
             .setOngoing(true)
             .build()
     }

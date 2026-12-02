@@ -13,6 +13,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.edit
+import com.example.sidebar.R
 
 class SidebarService : Service() {
 
@@ -214,7 +215,7 @@ class SidebarService : Service() {
         Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Sidebar")
             .setContentText("Sidebar service is running")
-            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setOngoing(true)
             .build()
 

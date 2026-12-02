@@ -18,3 +18,8 @@ local.properties
 sidebar-bugreport.zip
 sidebar-crash.txt
 kls_database.db
+
+# Release signing
+*.jks
+*.keystore
+keystore.properties
