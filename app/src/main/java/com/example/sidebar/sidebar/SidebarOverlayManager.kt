@@ -567,27 +567,47 @@ class SidebarOverlayManager(
 
     // --- Shared Area Selection Overlay Helpers ---
 
+    private fun getCurrentAreaRect(): Rect? {
+        val view = areaView ?: return null
+        val params = areaParams ?: return null
+        return view.getSelectionRectFromWindow(params)
+    }
+
     private fun setAreaModeEnabled(enabled: Boolean) {
         if (enabled) {
             if (!Settings.canDrawOverlays(appContext)) return
 
             if (areaView == null) {
+                val sw = screenWidth()
+                val sh = screenHeight()
+                val minBox = dp(80)
+                val initialW = (sw * 0.65f).roundToInt().coerceAtLeast(minBox)
+                val initialH = (sh * 0.35f).roundToInt().coerceAtLeast(minBox)
+                val initialX = ((sw - initialW) / 2).coerceAtLeast(0)
+                val initialY = ((sh - initialH) / 2).coerceAtLeast(0)
+
                 val view = AreaSelectionOverlayView(appContext).apply {
                     activeRecordingMode = false
+                    onWindowAdjust = { mode, dx, dy ->
+                        adjustStandbyAreaWindow(mode, dx, dy)
+                    }
                     onWindowPanBy = { dx, dy ->
                         panActiveAreaWindow(dx, dy)
                     }
                 }
 
                 val params = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT,
+                    initialW,
+                    initialH,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT
                 ).apply {
                     gravity = Gravity.TOP or Gravity.START
+                    x = initialX
+                    y = initialY
                     layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 }
@@ -618,16 +638,76 @@ class SidebarOverlayManager(
         updateAreaUiState()
     }
 
+    private fun adjustStandbyAreaWindow(
+        mode: AreaSelectionOverlayView.DragMode,
+        dx: Int,
+        dy: Int
+    ) {
+        val view = areaView ?: return
+        val params = areaParams ?: return
+        if (view.activeRecordingMode || !view.isAttachedToWindow) return
+
+        val sw = screenWidth()
+        val sh = screenHeight()
+        val minBox = dp(80)
+
+        var left = params.x
+        var top = params.y
+        var right = params.x + params.width
+        var bottom = params.y + params.height
+
+        when (mode) {
+            AreaSelectionOverlayView.DragMode.MOVE -> {
+                val w = params.width
+                val h = params.height
+                left = (left + dx).coerceIn(0, (sw - w).coerceAtLeast(0))
+                top = (top + dy).coerceIn(0, (sh - h).coerceAtLeast(0))
+                right = left + w
+                bottom = top + h
+            }
+
+            AreaSelectionOverlayView.DragMode.TOP_LEFT -> {
+                left = (left + dx).coerceIn(0, right - minBox)
+                top = (top + dy).coerceIn(0, bottom - minBox)
+            }
+
+            AreaSelectionOverlayView.DragMode.TOP_RIGHT -> {
+                right = (right + dx).coerceIn(left + minBox, sw)
+                top = (top + dy).coerceIn(0, bottom - minBox)
+            }
+
+            AreaSelectionOverlayView.DragMode.BOTTOM_LEFT -> {
+                left = (left + dx).coerceIn(0, right - minBox)
+                bottom = (bottom + dy).coerceIn(top + minBox, sh)
+            }
+
+            AreaSelectionOverlayView.DragMode.BOTTOM_RIGHT -> {
+                right = (right + dx).coerceIn(left + minBox, sw)
+                bottom = (bottom + dy).coerceIn(top + minBox, sh)
+            }
+
+            AreaSelectionOverlayView.DragMode.NONE -> return
+        }
+
+        params.x = left
+        params.y = top
+        params.width = (right - left).coerceAtLeast(minBox)
+        params.height = (bottom - top).coerceAtLeast(minBox)
+
+        runCatching {
+            windowManager.updateViewLayout(view, params)
+        }
+    }
+
     private fun setAreaOverlayActiveRecordingMode() {
         val view = areaView ?: return
         val params = areaParams ?: return
         if (!areaModeActive) return
 
-        val rect = view.getSelectionRect()
-        val evenW = ((rect.width() / 2) * 2).coerceAtLeast(64)
-        val evenH = ((rect.height() / 2) * 2).coerceAtLeast(64)
-        val clampedLeft = rect.left.coerceIn(0, (screenWidth() - evenW).coerceAtLeast(0))
-        val clampedTop = rect.top.coerceIn(0, (screenHeight() - evenH).coerceAtLeast(0))
+        val evenW = ((params.width / 2) * 2).coerceAtLeast(64)
+        val evenH = ((params.height / 2) * 2).coerceAtLeast(64)
+        val clampedLeft = params.x.coerceIn(0, (screenWidth() - evenW).coerceAtLeast(0))
+        val clampedTop = params.y.coerceIn(0, (screenHeight() - evenH).coerceAtLeast(0))
 
         view.activeRecordingMode = true
         params.x = clampedLeft
@@ -647,24 +727,12 @@ class SidebarOverlayManager(
         val params = areaParams ?: return
 
         if (view.activeRecordingMode) {
-            val restoredRect = Rect(
-                params.x,
-                params.y,
-                params.x + params.width,
-                params.y + params.height
-            )
             view.activeRecordingMode = false
-            params.x = 0
-            params.y = 0
-            params.width = WindowManager.LayoutParams.MATCH_PARENT
-            params.height = WindowManager.LayoutParams.MATCH_PARENT
-
             if (view.isAttachedToWindow) {
                 runCatching {
                     windowManager.updateViewLayout(view, params)
                 }
             }
-            view.setSelectionBounds(restoredRect)
         }
     }
 
@@ -1063,7 +1131,7 @@ class SidebarOverlayManager(
                     0
                 )
 
-                val crop = if (areaModeActive) areaView?.getSelectionRect() else null
+                val crop = if (areaModeActive) getCurrentAreaRect() else null
 
                 val intent = Intent(
                     appContext,
@@ -1302,7 +1370,7 @@ class SidebarOverlayManager(
             setOnClickListener {
                 if (!recordingActive) {
                     val cropRect = if (areaModeActive) {
-                        areaView?.getSelectionRect()
+                        getCurrentAreaRect()
                     } else {
                         null
                     }
